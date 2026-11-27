@@ -1,0 +1,13 @@
+CREATE DATABASE BankingDW;
+
+USE BankingDW;
+GO
+
+CREATE SCHEMA stg;
+GO
+
+CREATE SCHEMA dw;
+GO
+
+CREATE SCHEMA audit;
+GO
