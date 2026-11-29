@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.py[cod]
+data/raw/*.csv
+data/inbox/
+data/archive/
+guia_estudo_dw.md

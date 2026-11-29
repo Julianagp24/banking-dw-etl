@@ -47,7 +47,7 @@ BEGIN
 
 	BEGIN TRAN;
 
-	-- 1. Fecha a versao atual se mudou Segment, RiskTier, City ou District
+	-- 1. Close current version if Segment, RiskTier, City, or District changed
 	UPDATE tgt
 	SET tgt.ValidTo = DATEADD(DAY, -1, src.UpdatedDate),
 		tgt.IsCurrent = 0
@@ -60,7 +60,7 @@ BEGIN
 		OR tgt.City <> src.City
 		OR tgt.District <> src.District;
 
-	-- 2. Insere clientes novos + nova versao dos que foram fechados acima
+	-- 2. Insert new customers + new versions of the records closed above
 	INSERT INTO dw.Dim_Customer (
 		CustomerID, FullName, TaxID, Segment, RiskTier,
 		City, District, ValidFrom, ValidTo, IsCurrent
@@ -93,11 +93,11 @@ AS
 BEGIN
 	SET NOCOUNT ON;
 
-	-- MERGE compara a tabela destino (dw) com a origem (stg) pelo AccountID
+	-- MERGE compares target (dw) against source (stg) by AccountID
 	MERGE dw.Dim_Account AS tgt
 	USING stg.Accounts AS src
 		ON tgt.AccountID = src.AccountID
-	-- Se a conta ja existe e mudou de estado, agencia ou tipo, atualiza (SCD Tipo 1)
+	-- If account exists and Status, BranchCode, or AccountType changed, update (SCD Type 1)
 	WHEN MATCHED AND (
 		tgt.Status <> src.Status
 		OR tgt.BranchCode <> src.BranchCode
@@ -108,7 +108,7 @@ BEGIN
 			tgt.BranchCode = src.BranchCode,
 			tgt.AccountType = src.AccountType,
 			tgt.LastUpdated = SYSUTCDATETIME()
-	-- Se a conta ainda nao existe no DW, insere
+	-- If account does not exist in DW yet, insert it
 	WHEN NOT MATCHED BY TARGET THEN
 		INSERT (AccountID, IBAN, CustomerID, AccountType, Currency, BranchCode, Status, OpenedDate)
 		VALUES (src.AccountID, src.IBAN, src.CustomerID, src.AccountType, src.Currency, src.BranchCode, src.Status, src.OpenedDate);
@@ -117,21 +117,21 @@ GO
 
 CREATE OR ALTER PROCEDURE dw.sp_Load_Fact_Transactions
 	@BatchID INT,
-	@RowsInserted INT OUTPUT -- Devolve ao Python quantas linhas entraram no DW
+	@RowsInserted INT OUTPUT -- Returns how many rows were loaded into the DW
 AS
 BEGIN
 	SET NOCOUNT ON;
 	SET @RowsInserted = 0;
 
-	-- 1. Se alguma transacao de staging nao encontrar Conta, Cliente ou Operacao no DW,
-	--    regista o incidente em audit.ETL_Error_Rows em vez de rebentar a carga
+	-- 1. If a staging transaction cannot resolve Account, Customer, or OperationType in DW,
+	--    log the incident to audit.ETL_Error_Rows instead of failing the batch
 	INSERT INTO audit.ETL_Error_Rows (BatchID, TableName, RecordIdentifier, ErrorRule, ErrorDetail, RawPayLoad)
 	SELECT
 		@BatchID,
 		N'stg.Transactions',
 		t.TransactionID,
 		N'FK_RESOLUTION_FAILED',
-		N'Nao foi possivel resolver AccountKey, CustomerKey ou OperationTypeKey.',
+		N'Could not resolve AccountKey, CustomerKey, or OperationTypeKey.',
 		CONCAT('AccountID=', t.AccountID, ';Op=', t.OperationCode, ';Channel=', t.Channel, ';Amount=', t.Amount)
 	FROM stg.Transactions t
 	LEFT JOIN dw.Dim_Account a ON t.AccountID = a.AccountID
@@ -141,7 +141,7 @@ BEGIN
 		OR c.CustomerKey IS NULL
 		OR o.OperationTypeKey IS NULL;
 
-	-- 2. Insere apenas transacoes validas e que ainda nao existam em Fact_Transactions
+	-- 2. Insert only valid transactions that do not already exist in Fact_Transactions
 	INSERT INTO dw.Fact_Transactions (
 		TransactionID, BatchID, DateKey, CustomerKey, AccountKey, OperationTypeKey,
 		Amount, SignedAmount, FeeAmount, TransactionTimestamp, Status
@@ -149,12 +149,12 @@ BEGIN
 	SELECT
 		t.TransactionID,
 		@BatchID,
-		CONVERT(INT, CONVERT(CHAR(8), CAST(t.TransactionTimestamp AS DATE), 112)) AS DateKey, -- Converte data para YYYYMMDD
+		CONVERT(INT, CONVERT(CHAR(8), CAST(t.TransactionTimestamp AS DATE), 112)) AS DateKey, -- Convert date to YYYYMMDD
 		c.CustomerKey,
 		a.AccountKey,
 		o.OperationTypeKey,
 		t.Amount,
-		CASE WHEN o.Direction = 'CREDIT' THEN t.Amount ELSE -t.Amount END AS SignedAmount, -- + se entrada, - se saida
+		CASE WHEN o.Direction = 'CREDIT' THEN t.Amount ELSE -t.Amount END AS SignedAmount, -- + for credit, - for debit
 		t.FeeAmount,
 		t.TransactionTimestamp,
 		t.Status
@@ -166,7 +166,7 @@ BEGIN
 		SELECT 1 FROM dw.Fact_Transactions f WHERE f.TransactionID = t.TransactionID
 	);
 
-	-- Guarda quantas linhas foram inseridas neste lote
+	-- Store the number of rows inserted in this batch
 	SET @RowsInserted = @@ROWCOUNT;
 END;
 GO
@@ -179,10 +179,10 @@ BEGIN
 
 	BEGIN TRAN;
 
-	-- Recalcula os saldos diarios a partir das transacoes concluidas
+	-- Recalculate daily balances from completed transactions
 	TRUNCATE TABLE dw.Fact_DailyBalance;
 
-	-- CTE: resume os movimentos por dia e por conta
+	-- CTE: aggregate daily movements per account
 	WITH DailyAgg AS (
 		SELECT
 			f.DateKey,
@@ -210,7 +210,7 @@ BEGIN
 		TotalFees,
 		DailyNetFlow,
 		TransactionCount,
-		-- Window Function: soma acumulada do DailyNetFlow de cada conta ao longo dos dias
+		-- Window Function: running cumulative sum of DailyNetFlow per account ordered by date
 		SUM(DailyNetFlow) OVER (
 			PARTITION BY AccountKey
 			ORDER BY DateKey
